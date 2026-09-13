@@ -8,12 +8,31 @@ from flask import Flask, render_template, request, jsonify, session
 import psycopg2
 import psycopg2.extras
 import os
+import secrets
+from datetime import timedelta, datetime
 
 app = Flask(__name__)
 app.secret_key = os.environ.get('SECRET_KEY', '')
+app.config['PERMANENT_SESSION_LIFETIME'] = timedelta(minutes=30)
+
+# ── COOKIE HARDENING ─────────────────────────
+app.config['SESSION_COOKIE_SECURE'] = True      # cookie only sent over HTTPS
+app.config['SESSION_COOKIE_HTTPONLY'] = True    # not readable by JS (Flask default, set explicitly)
+app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'   # blocks most cross-site request forgery
 
 ADMIN_PASS = os.environ.get('ADMIN_PASS', '')
 DATABASE_URL = os.environ.get('DATABASE_URL', '')
+
+# ── LOGIN RATE LIMITING ──────────────────────
+# Tracks failed attempts per IP: {ip: [count, first_failure_time]}
+LOGIN_ATTEMPTS = {}
+MAX_ATTEMPTS = 5
+LOCKOUT_MINUTES = 10
+
+# Tracks the token of the single currently-allowed admin session.
+# Logging in anywhere generates a new token here, which invalidates
+# any previous device's session automatically (view-only there).
+ACTIVE_ADMIN_TOKEN = None
 
 # ── DB SETUP ────────────────────────────────
 def get_db():
@@ -186,26 +205,59 @@ def index():
 # ── AUTH ────────────────────────────────────
 @app.route('/api/login', methods=['POST'])
 def login():
+    global ACTIVE_ADMIN_TOKEN
+    ip = request.headers.get('X-Forwarded-For', request.remote_addr).split(',')[0].strip()
+
+    # Check if this IP is currently locked out
+    entry = LOGIN_ATTEMPTS.get(ip)
+    if entry:
+        count, first_fail = entry
+        if count >= MAX_ATTEMPTS:
+            elapsed = (datetime.utcnow() - first_fail).total_seconds() / 60
+            if elapsed < LOCKOUT_MINUTES:
+                remaining = round(LOCKOUT_MINUTES - elapsed)
+                return jsonify({'ok': False, 'error': f'Too many attempts. Try again in {remaining} min.'}), 429
+            else:
+                LOGIN_ATTEMPTS.pop(ip, None)  # lockout window expired, reset
+
     data = request.json
     if data.get('password') == ADMIN_PASS:
+        LOGIN_ATTEMPTS.pop(ip, None)  # clear failed attempts on success
+        token = secrets.token_hex(16)
+        ACTIVE_ADMIN_TOKEN = token          # invalidates any other device's session
+        session.permanent = True
         session['admin'] = True
+        session['admin_token'] = token
         return jsonify({'ok': True})
+
+    # Record the failed attempt
+    if entry:
+        LOGIN_ATTEMPTS[ip] = (entry[0] + 1, entry[1])
+    else:
+        LOGIN_ATTEMPTS[ip] = (1, datetime.utcnow())
     return jsonify({'ok': False, 'error': 'Incorrect password'}), 401
 
 @app.route('/api/logout', methods=['POST'])
 def logout():
+    global ACTIVE_ADMIN_TOKEN
+    # Only clear the global token if this session is the one that owns it
+    # (avoids a stale/second device's logout call kicking out the real active session)
+    if session.get('admin_token') and session.get('admin_token') == ACTIVE_ADMIN_TOKEN:
+        ACTIVE_ADMIN_TOKEN = None
     session.pop('admin', None)
+    session.pop('admin_token', None)
     return jsonify({'ok': True})
 
 @app.route('/api/check-auth')
 def check_auth():
-    return jsonify({'admin': session.get('admin', False)})
+    is_admin = bool(session.get('admin')) and session.get('admin_token') == ACTIVE_ADMIN_TOKEN
+    return jsonify({'admin': is_admin})
 
 def admin_required(f):
     from functools import wraps
     @wraps(f)
     def decorated(*args, **kwargs):
-        if not session.get('admin'):
+        if not session.get('admin') or session.get('admin_token') != ACTIVE_ADMIN_TOKEN:
             return jsonify({'error': 'Unauthorized'}), 401
         return f(*args, **kwargs)
     return decorated

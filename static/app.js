@@ -24,6 +24,23 @@ document.addEventListener('keydown', e => {
   }
 });
 
+/* mobile: triple-tap nav logo to open admin login */
+(function() {
+  let taps = 0, timer;
+  const logo = document.querySelector('.nav-logo');
+  if (!logo) return;
+  logo.addEventListener('click', () => {
+    taps++;
+    clearTimeout(timer);
+    timer = setTimeout(() => { taps = 0; }, 600);
+    if (taps >= 3) {
+      taps = 0;
+      if (isAdmin) { logoutAdmin(); return; }
+      openAdminLogin();
+    }
+  });
+})();
+
 function openAdminLogin() {
   document.getElementById('adminLoginOverlay').classList.add('open');
   setTimeout(() => document.getElementById('adminPassInput').focus(), 100);
@@ -47,7 +64,7 @@ async function submitAdminLogin() {
     setAdminMode(true);
     closeAdminLogin();
   } else {
-    document.getElementById('adminLoginError').textContent = 'Incorrect password.';
+    document.getElementById('adminLoginError').textContent = data.error || 'Incorrect password.';
     document.getElementById('adminPassInput').value = '';
   }
 }
@@ -62,6 +79,24 @@ document.addEventListener('DOMContentLoaded', () => {
   if (inp) inp.addEventListener('keydown', e => { if (e.key === 'Enter') submitAdminLogin(); });
   // Check if already logged in (session persists)
   fetch('/api/check-auth').then(r=>r.json()).then(d=>{ if(d.admin) setAdminMode(true); });
+});
+
+/* ── Re-check auth periodically: if another device logs in, this
+   session gets silently demoted to view-only within ~20s. ── */
+setInterval(() => {
+  fetch('/api/check-auth').then(r=>r.json()).then(d=>{
+    if (isAdmin && !d.admin) setAdminMode(false);   // got kicked out
+    if (!isAdmin && d.admin) setAdminMode(true);
+  }).catch(()=>{});
+}, 20000);
+
+/* ── Log out immediately when the tab is closed or refreshed
+   (not just after the 30-min idle timeout). sendBeacon is used
+   because it reliably fires during page unload, unlike fetch. ── */
+window.addEventListener('pagehide', () => {
+  if (isAdmin) {
+    navigator.sendBeacon('/api/logout');
+  }
 });
 
 
@@ -309,7 +344,9 @@ function renderExperience(exps) {
 }
 
 /* ── RENDER CERTIFICATIONS ── */
+let certData = [];
 function renderCertifications(certs) {
+  certData = certs;
   const grid = document.getElementById('certsGrid');
   if (!grid) return;
   const statusColors = {
@@ -321,7 +358,7 @@ function renderCertifications(certs) {
     const sc = statusColors[c.status]||statusColors.inprogress;
     const dateDisplay = c.start_date&&c.end_date ? `${c.start_date} – ${c.end_date}` : c.start_date||'';
     const viewBtn = c.status==='completed'&&c.link ? `<button class="cert-view-btn" onclick="viewCert('${c.link}')">View Certificate ↗</button>` : '';
-    const updateBtn = c.status!=='completed' ? `<button class="cert-update-btn admin-only" onclick="openUpdateCert(${c.id})">Update ✎</button>` : '';
+    const updateBtn = `<button class="cert-update-btn admin-only" onclick="openUpdateCert(${c.id})">Edit ✎</button>`;
     const delBtn = `<button class="cert-del-btn admin-only" onclick="deleteCertCard(${c.id})">✕</button>`;
     return `<div class="cert-card fade-in" style="transition-delay:${i*0.05}s;position:relative" data-cert-id="${c.id}">
       ${delBtn}
@@ -789,9 +826,8 @@ let certEditId=null;
 function openAddCert(){certEditId=null;openSharedDialog('Add Certification',certFormHTML(null),saveCert);}
 function openUpdateCert(id){
   certEditId=id;
-  const card=document.querySelector(`[data-cert-id="${id}"]`);
-  const d=card?{issuer:card.querySelector('.cert-issuer')?.textContent,name:card.querySelector('.cert-name')?.textContent,start_date:'',end_date:'',status:'inprogress',link:'',icon:'📜'}:null;
-  openSharedDialog('Update Certification',certFormHTML(d),saveCert);
+  const d = certData.find(c => c.id === id) || null;
+  openSharedDialog('Edit Certification',certFormHTML(d),saveCert);
 }
 async function saveCert(){
   const issuer=gv('cf-issuer'),name=gv('cf-name');
