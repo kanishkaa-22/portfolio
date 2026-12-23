@@ -87,6 +87,16 @@ def init_db():
             sort_order INTEGER DEFAULT 0
         );
 
+        CREATE TABLE IF NOT EXISTS publications (
+            id SERIAL PRIMARY KEY,
+            icon TEXT, icon_bg TEXT,
+            type TEXT, title TEXT,
+            authors TEXT, venue TEXT,
+            "desc" TEXT, date TEXT,
+            status TEXT, link TEXT,
+            sort_order INTEGER DEFAULT 0
+        );
+
         CREATE TABLE IF NOT EXISTS soft_skills (
             id SERIAL PRIMARY KEY,
             icon TEXT, name TEXT, "desc" TEXT,
@@ -289,6 +299,9 @@ def get_all_data():
     c.execute('SELECT * FROM achievements ORDER BY sort_order')
     achievements = [dict(r) for r in c.fetchall()]
 
+    c.execute('SELECT * FROM publications ORDER BY sort_order, id')
+    publications = [dict(r) for r in c.fetchall()]
+
     c.execute('SELECT * FROM soft_skills ORDER BY sort_order')
     soft_skills = [dict(r) for r in c.fetchall()]
 
@@ -299,6 +312,7 @@ def get_all_data():
     return jsonify({
         'about': about, 'projects': projects, 'experience': experience,
         'certifications': certifications, 'achievements': achievements,
+        'publications': publications,
         'soft_skills': soft_skills, 'tech_skills': tech_skills
     })
 
@@ -472,6 +486,57 @@ def delete_achievement(aid):
     conn = get_db()
     c = conn.cursor()
     c.execute('DELETE FROM achievements WHERE id=%s', (aid,))
+    conn.commit(); conn.close()
+    return jsonify({'ok': True})
+
+# ── RESEARCH & PUBLICATIONS ─────────────────
+def publication_values(d):
+    return (d.get('icon','📄'), d.get('icon_bg','rgba(167,139,250,.12)'), d.get('type',''),
+            d['title'], d.get('authors',''), d.get('venue',''), d.get('desc',''),
+            d.get('date',''), d.get('status','published'), d.get('link'))
+
+@app.route('/api/publications', methods=['POST'])
+@admin_required
+def add_publication():
+    d = request.json
+    conn = get_db()
+    c = conn.cursor()
+    c.execute('SELECT COALESCE(MAX(sort_order),-1) AS m FROM publications')
+    next_order = c.fetchone()['m'] + 1
+    c.execute('INSERT INTO publications (icon,icon_bg,type,title,authors,venue,"desc",date,status,link,sort_order) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id',
+        publication_values(d) + (next_order,))
+    new_id = c.fetchone()['id']
+    conn.commit(); conn.close()
+    return jsonify({'ok': True, 'id': new_id})
+
+@app.route('/api/publications/<int:pid>', methods=['PUT'])
+@admin_required
+def update_publication(pid):
+    d = request.json
+    conn = get_db()
+    c = conn.cursor()
+    c.execute('UPDATE publications SET icon=%s,icon_bg=%s,type=%s,title=%s,authors=%s,venue=%s,"desc"=%s,date=%s,status=%s,link=%s WHERE id=%s',
+        publication_values(d) + (pid,))
+    conn.commit(); conn.close()
+    return jsonify({'ok': True})
+
+@app.route('/api/publications/reorder', methods=['POST'])
+@admin_required
+def reorder_publications():
+    order = request.json.get('order', [])
+    conn = get_db()
+    c = conn.cursor()
+    for idx, pid in enumerate(order):
+        c.execute('UPDATE publications SET sort_order=%s WHERE id=%s', (idx, pid))
+    conn.commit(); conn.close()
+    return jsonify({'ok': True})
+
+@app.route('/api/publications/<int:pid>', methods=['DELETE'])
+@admin_required
+def delete_publication(pid):
+    conn = get_db()
+    c = conn.cursor()
+    c.execute('DELETE FROM publications WHERE id=%s', (pid,))
     conn.commit(); conn.close()
     return jsonify({'ok': True})
 

@@ -119,6 +119,7 @@ async function loadPortfolioData() {
   renderExperience(data.experience);
   renderCertifications(data.certifications);
   renderAchievements(data.achievements);
+  renderPublications(data.publications);
   updateHomeStats();
   triggerNameAnim();
   const homeGrid = document.querySelector('.home-grid');
@@ -907,6 +908,121 @@ async function deleteAchievement(id){
 }
 
 /* ════════════════════════════════════════
+   RESEARCH & PUBLICATIONS
+   ════════════════════════════════════════ */
+let pubData = [];
+const pubStatuses = {
+  published:{bg:'rgba(52,211,153,.12)',color:'#34d399',label:'✓ Published'},
+  accepted:{bg:'rgba(96,165,250,.12)',color:'#60a5fa',label:'★ Accepted'},
+  review:{bg:'rgba(251,191,36,.12)',color:'#fbbf24',label:'⧖ Under Review'},
+  ongoing:{bg:'rgba(167,139,250,.12)',color:'#a78bfa',label:'↻ Ongoing'},
+};
+
+function escHtml(s){
+  return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function renderPublications(pubs){
+  pubData = pubs || [];
+  const grid = document.getElementById('pubGrid');
+  if (!grid) return;
+  // visitors don't see an empty section; admin always does
+  document.getElementById('pubSection').classList.toggle('is-empty', pubData.length === 0);
+  grid.innerHTML = pubData.map((p,i) => {
+    const st = pubStatuses[p.status] || pubStatuses.published;
+    const link = /^https?:\/\//i.test(p.link||'') ? `<div class="ach-proof-wrap"><a class="ach-proof-btn pub-link" href="${escHtml(p.link)}" target="_blank" rel="noopener">View Publication ↗</a></div>` : '';
+    return `
+    <div class="ach-card fade-in" data-pub-id="${p.id}" draggable="true" style="transition-delay:${i*0.04}s">
+      <div class="ach-drag-handle admin-only" title="Drag to reorder">⠿</div>
+      <div class="ach-icon-wrap" style="background:${escHtml(p.icon_bg)}">${escHtml(p.icon)}</div>
+      <div class="ach-body">
+        <div class="ach-category">${escHtml(p.type)}</div>
+        <div class="ach-title">${escHtml(p.title)}</div>
+        ${p.authors ? `<div class="ach-desc">${escHtml(p.authors)}</div>` : ''}
+        ${p.venue ? `<div class="ach-desc"><em>${escHtml(p.venue)}</em></div>` : ''}
+        ${p.desc ? `<div class="ach-desc">${escHtml(p.desc)}</div>` : ''}
+        <div class="ach-date">${escHtml(p.date)}</div>
+        <span class="cert-badge pub-badge" style="background:${st.bg};color:${st.color}">${st.label}</span>
+        ${link}
+      </div>
+      <div class="ach-edit-controls admin-only">
+        <button class="ach-edit-btn" onclick="openEditPublication(${p.id})">✎</button>
+        <button class="ach-del-btn" onclick="deletePublication(${p.id})">✕</button>
+      </div>
+    </div>`;
+  }).join('') + `
+  <div class="ach-card ach-add-btn admin-only" onclick="openAddPublication()">
+    <div class="ach-add-inner"><div class="cert-add-icon">＋</div><div class="cert-add-label">Add Publication</div><div class="cert-add-sub">Papers, preprints, patents...</div></div>
+  </div>`;
+  initPubDragDrop();
+}
+
+function initPubDragDrop(){
+  const grid = document.getElementById('pubGrid');
+  let dragged = null;
+  grid.querySelectorAll('.ach-card[draggable="true"]').forEach(card => {
+    card.addEventListener('dragstart', e => {
+      if (!document.body.classList.contains('admin-mode')) { e.preventDefault(); return; }
+      dragged = card;
+      card.classList.add('dragging');
+      e.dataTransfer.effectAllowed = 'move';
+    });
+    card.addEventListener('dragend', () => {
+      card.classList.remove('dragging');
+      dragged = null;
+      savePubOrder();
+    });
+    card.addEventListener('dragover', e => {
+      e.preventDefault();
+      if (!dragged) return;
+      const afterEl = getDragAfterElement(grid, e.clientY);
+      grid.insertBefore(dragged, afterEl || grid.querySelector('.ach-add-btn'));
+    });
+  });
+}
+
+async function savePubOrder(){
+  const ids = [...document.querySelectorAll('#pubGrid .ach-card[draggable="true"]')].map(c => parseInt(c.dataset.pubId));
+  await fetch('/api/publications/reorder',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({order:ids})});
+}
+
+function pubFormHTML(d){
+  const colorIdx = Math.max(0, achIconColors.findIndex(c => c.bg === d?.icon_bg));
+  const colOpts = achIconColors.map((c,i)=>`<span onclick="this.parentNode.querySelectorAll('span').forEach(s=>s.style.outline='none');this.style.outline='2px solid #fff';document.getElementById('pub-color-idx').value='${i}'" style="width:22px;height:22px;border-radius:50%;background:${c.color};cursor:pointer;display:inline-block;outline:${i===colorIdx?'2px solid #fff':'none'}"></span>`).join('');
+  const statusOpts = Object.entries(pubStatuses).map(([k,s])=>`<label class="cf-status-opt"><input type="radio" name="pub-status" value="${k}" ${(d?.status||'published')===k?'checked':''}/> ${s.label}</label>`).join('');
+  const field = (id,label,value,ph) => `<div class="cf-row"><label class="cf-label">${label}</label><input class="cf-input" id="${id}" value="${escHtml(value)}" placeholder="${ph}"/></div>`;
+  return `
+    <div class="cf-row"><label class="cf-label">Icon (emoji)</label><input class="cf-input" id="pub-icon" value="${escHtml(d?.icon||'📄')}" maxlength="4" style="width:80px"/></div>
+    ${field('pub-type','Type',d?.type,'Journal, Conference, Preprint, Patent...')}
+    ${field('pub-title','Title',d?.title,'Paper title')}
+    ${field('pub-authors','Authors',d?.authors,'Kanishkaa S., ...')}
+    ${field('pub-venue','Journal / Conference',d?.venue,'Venue name')}
+    ${field('pub-date','Date / Year',d?.date,'2026')}
+    <div class="cf-row"><label class="cf-label">Short Description</label><textarea class="cf-input" id="pub-desc" rows="3">${escHtml(d?.desc)}</textarea></div>
+    <div class="cf-row"><label class="cf-label">Status</label><div class="cf-status-group">${statusOpts}</div></div>
+    ${field('pub-link','Paper / DOI Link (optional)',d?.link,'https://doi.org/...')}
+    <div class="cf-row"><label class="cf-label">Accent Colour</label><div style="display:flex;gap:8px;flex-wrap:wrap">${colOpts}<input type="hidden" id="pub-color-idx" value="${colorIdx}"/></div></div>`;
+}
+
+async function savePublication(id){
+  const title = gv('pub-title');
+  if (!title) { alert('Title required.'); return; }
+  const col = achIconColors[parseInt(gv('pub-color-idx'))] || achIconColors[0];
+  const payload = {icon:gv('pub-icon')||'📄',icon_bg:col.bg,type:gv('pub-type'),title,authors:gv('pub-authors'),venue:gv('pub-venue'),date:gv('pub-date'),desc:gv('pub-desc'),status:document.querySelector('input[name="pub-status"]:checked')?.value||'published',link:gv('pub-link')||null};
+  const res = await fetch(id ? `/api/publications/${id}` : '/api/publications',{method:id?'PUT':'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  if (!res.ok) { alert('Could not save. Please log in again.'); return; }
+  await reloadSection('certs');
+  closeSharedDialog();
+}
+function openAddPublication(){ openSharedDialog('Add Publication', pubFormHTML(null), ()=>savePublication(null)); }
+function openEditPublication(id){ openSharedDialog('Edit Publication', pubFormHTML(pubData.find(p=>p.id===id)), ()=>savePublication(id)); }
+async function deletePublication(id){
+  if (!confirm('Delete this publication?')) return;
+  await fetch(`/api/publications/${id}`,{method:'DELETE'});
+  await reloadSection('certs');
+}
+
+/* ════════════════════════════════════════
    SOFT SKILLS — ADD / DELETE
    ════════════════════════════════════════ */
 function openAddSoftSkill(){
@@ -973,7 +1089,7 @@ async function reloadSection(section){
   if(section==='home'||section==='all'){renderSoftSkills(data.soft_skills);renderTechSkills(data.tech_skills);renderAbout(data.about);updateHomeStats();}
   if(section==='projects'||section==='all'){renderProjects(data.projects);updateHomeStats();}
   if(section==='experience'||section==='all'){renderExperience(data.experience);}
-  if(section==='certs'||section==='all'){renderCertifications(data.certifications);renderAchievements(data.achievements);updateHomeStats();}
+  if(section==='certs'||section==='all'){renderCertifications(data.certifications);renderAchievements(data.achievements);renderPublications(data.publications);updateHomeStats();}
   setTimeout(observeFades,50);
 }
 

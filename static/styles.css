@@ -1408,3 +1408,9 @@ body.admin-mode .vtl-edit-controls{display:flex!important;}
 @media(max-width:768px){
   .skills-row{ grid-template-columns:1fr; }
 }
+
+/* ══ RESEARCH & PUBLICATIONS (reuses achievement card styles) ══ */
+.pub-section.is-empty{display:none}
+body.admin-mode .pub-section.is-empty{display:block}
+.pub-badge{display:inline-block;margin-top:8px}
+.pub-link{display:inline-block;text-decoration:none}
